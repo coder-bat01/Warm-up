@@ -13,6 +13,14 @@
   <img src="https://img.shields.io/badge/License-MIT-orange?style=flat-square" alt="MIT License" />
 </p>
 
+<p align="center">
+  <a href="https://warm-up-ajinkya.web.app"><strong>Live Demo</strong></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/reaction-test.png" alt="Warmup reaction test interface" width="100%" />
+</p>
+
 ---
 
 ## Highlights
