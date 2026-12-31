@@ -6,6 +6,25 @@ type Callbacks = {
 };
 type ReactionState = Snapshot['reactionState'];
 
+function createSessionId(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 /** Owns the arena DOM and an active-time clock independent of React renders. */
 export class PracticeEngine {
   private readonly config: RunConfig;
@@ -57,6 +76,9 @@ export class PracticeEngine {
   private cursorX = 0;
   private cursorY = 0;
   private cursorValid = false;
+  private pointerInside = false;
+  private lastClientX = 0;
+  private lastClientY = 0;
   private trackingMs = 0;
 
   constructor(arena: HTMLElement, config: RunConfig, callbacks: Callbacks) {
@@ -93,6 +115,7 @@ export class PracticeEngine {
     this.hint.className = 'reaction-hint';
     this.signal.append(this.symbol, this.heading, this.hint);
     this.layer.append(this.signal, this.target);
+    if (getComputedStyle(arena).position === 'static') arena.style.position = 'relative';
     this.arena.append(this.layer);
     this.layer.addEventListener('pointerdown', this.onPointerDown);
     this.layer.addEventListener('pointermove', this.onPointerMove);
@@ -100,22 +123,30 @@ export class PracticeEngine {
     this.layer.addEventListener('pointercancel', this.onPointerLeave);
     document.addEventListener('visibilitychange', this.onVisibility);
     window.addEventListener('blur', this.onBlur);
-    window.addEventListener('resize', this.onResize);
-    window.addEventListener('scroll', this.onScroll, true);
+    window.addEventListener('resize', this.onPositionChange);
+    window.addEventListener('scroll', this.onPositionChange, true);
     this.observer = new ResizeObserver(this.onResize);
     this.observer.observe(arena);
     this.measure();
-    this.emit(true);
-    this.frameId = requestAnimationFrame(this.frame);
-    if (document.hidden || !document.hasFocus()) this.pause();
+    if (document.hidden || !document.hasFocus()) {
+      this.pause();
+    } else {
+      this.emit(true);
+      this.frameId = requestAnimationFrame(this.frame);
+    }
   }
 
   pause(): void {
-    if (!this.canRun()) return;
-    this.advance(performance.now());
-    if (this.isFinished()) return;
-    this.pausedPhase = this.phase as 'countdown' | 'running';
+    if (this.destroyed || (this.phase !== 'countdown' && this.phase !== 'running')) return;
+    if (this.phase === 'countdown') {
+      this.countdownLeft = Math.max(1, this.countdownLeft - Math.max(0, performance.now() - this.lastWall));
+    } else {
+      this.advance(performance.now());
+      if (this.isFinished()) return;
+    }
+    this.pausedPhase = this.phase;
     this.phase = 'paused';
+    this.pointerInside = false;
     this.cursorValid = false;
     this.target.classList.remove('is-on-target');
     cancelAnimationFrame(this.frameId);
@@ -127,6 +158,7 @@ export class PracticeEngine {
     if (this.destroyed || this.phase !== 'paused' || document.hidden) return;
     this.phase = this.pausedPhase;
     this.lastWall = performance.now();
+    this.pointerInside = false;
     this.cursorValid = false;
     // A signal seen before pausing cannot be measured fairly after resuming.
     if (this.phase === 'running' && this.config.mode === 'reaction' &&
@@ -147,8 +179,8 @@ export class PracticeEngine {
     this.layer.removeEventListener('pointercancel', this.onPointerLeave);
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('blur', this.onBlur);
-    window.removeEventListener('resize', this.onResize);
-    window.removeEventListener('scroll', this.onScroll, true);
+    window.removeEventListener('resize', this.onPositionChange);
+    window.removeEventListener('scroll', this.onPositionChange, true);
     this.layer.remove();
   }
 
@@ -178,8 +210,8 @@ export class PracticeEngine {
   };
 
   private advance(now: number): void {
-    if (!this.canRun()) return;
-    let dt = Math.max(0, now - this.lastWall);
+    if (!this.canRun() || now <= this.lastWall) return;
+    let dt = now - this.lastWall;
     this.lastWall = now;
     if (this.phase === 'countdown') {
       if (dt < this.countdownLeft) {
@@ -190,8 +222,10 @@ export class PracticeEngine {
       this.countdownLeft = 0;
       this.phase = 'running';
       if (this.config.mode === 'reaction') this.armReaction();
-      else if (this.config.mode === 'tracking') this.placeTracking();
-      else this.spawnTarget();
+      else if (this.config.mode === 'tracking') {
+        this.syncCursor();
+        this.placeTracking();
+      } else this.spawnTarget();
       this.emit(true);
       if (this.destroyed || this.phase !== 'running') return;
     }
@@ -231,10 +265,10 @@ export class PracticeEngine {
     const x = event.clientX - this.left;
     const y = event.clientY - this.top;
     if (x < 0 || y < 0 || x > this.width || y > this.height) return;
-    // New targets exclude the previous hit point; discard a native double
-    // click's repeated point as well, including on extremely small arenas.
-    if (event.detail > 1 || (now - this.lastHitWall < 350 &&
-        Math.abs(x - this.lastHitX) <= 3 && Math.abs(y - this.lastHitY) <= 3)) return;
+    // New targets exclude the previous hit point; discard rapid repeated clicks
+    // at the same spot to prevent accidental double hits on tiny arenas.
+    if (now - this.lastHitWall < 350 &&
+        Math.abs(x - this.lastHitX) <= 3 && Math.abs(y - this.lastHitY) <= 3) return;
     const dx = x - this.targetX;
     const dy = y - this.targetY;
     if (dx * dx + dy * dy <= this.diameter * this.diameter / 4) {
@@ -250,11 +284,21 @@ export class PracticeEngine {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
-    if (this.config.mode !== 'tracking' || !event.isPrimary || event.pointerType === 'touch' || this.phase !== 'running') return;
+    if (this.config.mode !== 'tracking' || !event.isPrimary || event.pointerType === 'touch' || this.destroyed) return;
+    if (this.phase === 'countdown') {
+      this.lastClientX = event.clientX;
+      this.lastClientY = event.clientY;
+      this.pointerInside = true;
+      return;
+    }
+    if (this.phase !== 'running') return;
     // Close the preceding interval with the OLD cursor position. Movement
     // cannot retroactively turn time spent outside the circle into coverage.
     this.advance(performance.now());
     if (this.destroyed || this.phase !== 'running') return;
+    this.lastClientX = event.clientX;
+    this.lastClientY = event.clientY;
+    this.pointerInside = true;
     this.cursorX = event.clientX - this.left;
     this.cursorY = event.clientY - this.top;
     this.cursorValid = this.cursorX >= 0 && this.cursorX <= this.width && this.cursorY >= 0 && this.cursorY <= this.height;
@@ -264,26 +308,50 @@ export class PracticeEngine {
   private readonly onPointerLeave = (): void => {
     if (this.config.mode !== 'tracking') return;
     this.advance(performance.now());
+    this.pointerInside = false;
     this.cursorValid = false;
     this.target.classList.remove('is-on-target');
   };
   private readonly onVisibility = (): void => { if (document.hidden) this.pause(); };
   private readonly onBlur = (): void => { this.pause(); };
-  private readonly onScroll = (): void => {
-    if (this.destroyed) return;
+  private readonly onPositionChange = (): void => {
+    if (this.isFinished()) return;
     this.advance(performance.now());
-    if (this.destroyed) return;
+    if (this.isFinished()) return;
     const rect = this.layer.getBoundingClientRect();
     this.left = rect.left;
     this.top = rect.top;
-    this.cursorValid = false;
-    this.target.classList.remove('is-on-target');
+    this.syncCursor();
   };
   private readonly onResize = (): void => {
     if (this.isFinished()) return;
     this.advance(performance.now());
     if (!this.isFinished()) this.measure();
   };
+
+  private syncCursor(): void {
+    if (this.config.mode !== 'tracking') return;
+    if (this.pointerInside) {
+      this.cursorX = this.lastClientX - this.left;
+      this.cursorY = this.lastClientY - this.top;
+      this.cursorValid = this.cursorX >= 0 && this.cursorX <= this.width && this.cursorY >= 0 && this.cursorY <= this.height;
+      if (this.phase === 'running' && this.targetAvailable) {
+        this.updateTrackingHighlight();
+        return;
+      }
+    } else {
+      this.cursorValid = false;
+    }
+    this.target.classList.remove('is-on-target');
+  }
+
+  private horizontalBounds(): [number, number] {
+    if (this.config.mode !== 'flick') return [this.minX, this.maxX];
+    const span = this.maxX - this.minX;
+    return this.flickRight
+      ? [this.maxX - span * 0.24, this.maxX]
+      : [this.minX, this.minX + span * 0.24];
+  }
 
   private measure(): void {
     const style = getComputedStyle(this.arena);
@@ -294,8 +362,6 @@ export class PracticeEngine {
     this.layer.style.top = style.paddingTop;
     this.layer.style.bottom = style.paddingBottom;
     const rect = this.layer.getBoundingClientRect();
-    const oldWidth = this.width;
-    const oldHeight = this.height;
     this.width = rect.width;
     this.height = rect.height;
     this.left = rect.left;
@@ -307,19 +373,25 @@ export class PracticeEngine {
     this.maxX = this.width - radius - paddingX;
     this.minY = radius + paddingY;
     this.maxY = this.height - radius - paddingY;
-    this.cursorValid = false;
-    this.target.classList.remove('is-on-target');
     const fits = this.width >= this.diameter && this.height >= this.diameter;
     if (!fits) {
       this.targetAvailable = false;
       this.target.style.display = 'none';
+      this.syncCursor();
       return;
     }
+    this.syncCursor();
     if (this.phase !== 'running' && !(this.phase === 'paused' && this.pausedPhase === 'running')) return;
-    if (this.config.mode === 'tracking') this.placeTracking();
-    else if (this.config.mode !== 'reaction' && (!this.targetAvailable ||
-        this.targetX < this.minX || this.targetX > this.maxX || this.targetY < this.minY || this.targetY > this.maxY ||
-        (this.config.mode === 'flick' && (oldWidth !== this.width || oldHeight !== this.height)))) this.spawnTarget();
+    if (this.config.mode === 'tracking') {
+      this.placeTracking();
+    } else if (this.config.mode !== 'reaction') {
+      const [lowX, highX] = this.horizontalBounds();
+      if (!this.targetAvailable ||
+          this.targetX < lowX || this.targetX > highX ||
+          this.targetY < this.minY || this.targetY > this.maxY) {
+        this.spawnTarget();
+      }
+    }
   }
 
   private armReaction(): void {
@@ -332,22 +404,22 @@ export class PracticeEngine {
     this.signal.style.display = 'flex';
     this.signal.dataset.state = state;
     if (state === 'waiting') {
-      this.signal.style.backgroundColor = '#20583e';
+      this.signal.style.backgroundColor = '#15803d';
       this.symbol.textContent = '⌛';
       this.heading.textContent = 'Wait for red.';
       this.hint.textContent = 'Click only when the arena turns red.';
     } else if (state === 'ready') {
-      this.signal.style.backgroundColor = '#a33334';
+      this.signal.style.backgroundColor = '#b91c1c';
       this.symbol.textContent = '!';
       this.heading.textContent = 'Click now!';
       this.hint.textContent = 'Click anywhere in the arena.';
     } else if (state === 'early') {
-      this.signal.style.backgroundColor = '#684623';
+      this.signal.style.backgroundColor = '#92400e';
       this.symbol.textContent = '↻';
       this.heading.textContent = 'Early click';
       this.hint.textContent = 'No reaction time recorded. Click to retry.';
     } else {
-      this.signal.style.backgroundColor = '#252b37';
+      this.signal.style.backgroundColor = '#18202c';
       this.symbol.textContent = '✓';
       this.heading.textContent = `${Math.round(ms)} ms`;
       this.hint.textContent = this.timed ? 'Click to continue. The session clock is still running.' : `${this.hits} of 5 valid attempts. Click to continue.`;
@@ -360,13 +432,7 @@ export class PracticeEngine {
       this.target.style.display = 'none';
       return;
     }
-    let lowX = this.minX;
-    let highX = this.maxX;
-    if (this.config.mode === 'flick') {
-      const span = this.maxX - this.minX;
-      if (this.flickRight) lowX = this.maxX - span * 0.24;
-      else highX = this.minX + span * 0.24;
-    }
+    const [lowX, highX] = this.horizontalBounds();
     const radiusSquared = this.diameter * this.diameter / 4;
     let x = lowX;
     let y = this.minY;
@@ -474,13 +540,14 @@ export class PracticeEngine {
     this.phase = 'completed';
     cancelAnimationFrame(this.frameId);
     this.frameId = 0;
+    this.pointerInside = false;
     this.cursorValid = false;
     this.target.classList.remove('is-on-target');
     const result: SessionResult = {
-      id: crypto.randomUUID(),
+      id: createSessionId(),
       mode: this.config.mode,
       settings: { ...this.config.settings },
-      reactionStyle: this.config.reactionStyle,
+      reactionStyle: this.config.mode === 'reaction' && this.timed ? 'timed' : this.config.reactionStyle,
       guided: this.config.guided,
       completedAt: new Date().toISOString(),
       activeMs: this.elapsed,

@@ -41,10 +41,10 @@ export interface Snapshot {
   averageHitMs: number;
 }
 export const MODES: { id: Mode; name: string; short: string; description: string; instruction: string }[] = [
-  { id: 'target', name: 'Target practice', short: 'Precision', description: 'Click each new target. Measure hits per second.', instruction: 'Each hit places a new target in the arena. Clicks outside the target count as misses. Your score is hits per second of active time.' },
   { id: 'reaction', name: 'Reaction test', short: 'Reflexes', description: 'Wait for red. Measure your reaction time.', instruction: 'Wait for red and “Click now!”, then click anywhere in the arena. Early clicks don’t count; click to retry. Solo drills end after five valid reactions. The guided warmup runs this drill for 30 seconds. Your score is the median reaction time.' },
   { id: 'flick', name: 'Flick practice', short: 'Speed', description: 'Alternate sides. Measure time to hit.', instruction: 'Click targets alternating between opposite sides of the arena. Misses do not move the target. Your score is the average time from each target appearing to a hit.' },
   { id: 'tracking', name: 'Tracking practice', short: 'Control', description: 'Follow the moving target. Measure time on target.', instruction: 'Keep your cursor inside the moving target. No clicking needed. Your score is the percentage of active time spent on target.' },
+  { id: 'target', name: 'Target practice', short: 'Precision', description: 'Click each new target. Measure hits per second.', instruction: 'Each hit places a new target in the arena. Clicks outside the target count as misses. Your score is hits per second of active time.' },
 ];
 export const DEFAULT_SETTINGS: Settings = { duration: 30, size: 'medium', speed: 'steady' };
 export const TARGET_DIAMETERS: Record<TargetSize, number> = { easy: 76, medium: 52, hard: 32 };

@@ -1,6 +1,7 @@
-import type { ArchivedAimProfile, Mode, RunConfig, SessionResult } from './types';
+import { DEFAULT_SETTINGS, type ArchivedAimProfile, type Mode, type RunConfig, type SessionResult, type Settings, type Speed, type TargetSize } from './types';
 
 const STORAGE_KEY = 'warmup.sessions.v1';
+const SETTINGS_KEY = 'warmup.settings.v1';
 const HISTORY_LIMIT = 60;
 
 interface StoredProgress {
@@ -17,6 +18,18 @@ function nonnegative(value: unknown): value is number {
 
 function count(value: unknown): value is number {
   return nonnegative(value) && Number.isSafeInteger(value);
+}
+
+function isDuration(value: unknown): value is Settings['duration'] {
+  return value === 30 || value === 60;
+}
+
+function isTargetSize(value: unknown): value is TargetSize {
+  return value === 'easy' || value === 'medium' || value === 'hard';
+}
+
+function isSpeed(value: unknown): value is Speed {
+  return value === 'slow' || value === 'steady' || value === 'fast';
 }
 
 function isArchivedAimProfile(value: unknown): value is ArchivedAimProfile {
@@ -38,15 +51,16 @@ function isSession(value: unknown): value is SessionResult {
   if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return false;
   return typeof session.id === 'string' && session.id.length > 0
     && typeof session.mode === 'string' && ['reaction', 'target', 'flick', 'tracking'].includes(session.mode)
-    && (settings.duration === 30 || settings.duration === 60)
-    && typeof settings.size === 'string' && ['easy', 'medium', 'hard'].includes(settings.size)
-    && typeof settings.speed === 'string' && ['slow', 'steady', 'fast'].includes(settings.speed)
+    && isDuration(settings.duration)
+    && isTargetSize(settings.size)
+    && isSpeed(settings.speed)
     && (session.reactionStyle === 'rounds' || session.reactionStyle === 'timed')
     && typeof session.guided === 'boolean'
     && typeof session.completedAt === 'string' && Number.isFinite(Date.parse(session.completedAt))
     && nonnegative(session.activeMs)
     && count(session.hits) && count(session.misses) && count(session.premature)
     && Array.isArray(session.reactionTimes) && session.reactionTimes.every(nonnegative)
+    && nonnegative(session.averageHitMs)
     && nonnegative(session.trackingMs) && session.trackingMs <= session.activeMs
     && (session.aim === undefined || isArchivedAimProfile(session.aim));
 }
@@ -67,6 +81,7 @@ function uniqueSessions(sessions: SessionResult[]): SessionResult[] {
 export function settingsKey(config: ScoringConfig): string {
   const { mode, settings, reactionStyle } = config;
   if (mode === 'reaction') {
+    if ('guided' in config && config.guided) return 'reaction:timed:' + config.settings.duration;
     return reactionStyle === 'rounds' ? 'reaction:rounds' : `reaction:timed:${settings.duration}`;
   }
   const key = `${mode}:${settings.duration}:${settings.size}${mode === 'tracking' ? `:${settings.speed}` : ''}`;
@@ -76,16 +91,28 @@ export function settingsKey(config: ScoringConfig): string {
 }
 
 export function scoreValue(result: SessionResult): number | null {
-  if (result.mode === 'reaction') {
-    if (result.reactionTimes.length === 0) return null;
-    const times = [...result.reactionTimes].sort((a, b) => a - b);
-    const middle = Math.floor(times.length / 2);
-    return times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
+  switch (result.mode) {
+    case 'reaction': {
+      if (result.reactionTimes.length === 0) return null;
+      const times = [...result.reactionTimes].sort((a, b) => a - b);
+      const middle = Math.floor(times.length / 2);
+      return times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
+    }
+    case 'flick':
+      return result.hits > 0 ? result.averageHitMs : null;
+    case 'target':
+      return result.activeMs > 0 ? result.hits * 1000 / result.activeMs : null;
+    case 'tracking':
+      return result.activeMs > 0 ? Math.min(100, result.trackingMs / result.activeMs * 100) : null;
   }
-  if (result.mode === 'flick') return result.hits > 0 ? result.averageHitMs : null;
-  if (result.activeMs <= 0) return null;
-  if (result.mode === 'target') return result.hits * 1000 / result.activeMs;
-  return Math.min(100, result.trackingMs / result.activeMs * 100);
+}
+
+export function isLowerBetter(mode: Mode): boolean {
+  return mode === 'reaction' || mode === 'flick';
+}
+
+export function formatAccuracy(value: number): string {
+  return `${value.toFixed(1)}%`;
 }
 
 export function metricName(mode: Mode): string {
@@ -110,7 +137,7 @@ function isBetter(candidate: SessionResult, current: SessionResult): boolean {
   const previous = scoreValue(current);
   if (next === null) return false;
   if (previous === null) return true;
-  return candidate.mode === 'reaction' || candidate.mode === 'flick' ? next < previous : next > previous;
+  return isLowerBetter(candidate.mode) ? next < previous : next > previous;
 }
 
 export function getBest(sessions: SessionResult[], config: ScoringConfig): SessionResult | undefined {
@@ -141,9 +168,12 @@ function parseStored(raw: string | null): StoredProgress {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return empty;
     const value = parsed as Partial<StoredProgress>;
-    if (value.version !== 1 || !Array.isArray(value.recent) || !Array.isArray(value.best)) return empty;
-    const recent = uniqueSessions(value.recent.filter(isSession)).sort(newestFirst).slice(0, HISTORY_LIMIT);
-    const best = collectBests(uniqueSessions([...value.best.filter(isSession), ...recent]));
+    if (value.version !== 1 || (!Array.isArray(value.recent) && !Array.isArray(value.best))) return empty;
+    const recent = uniqueSessions((Array.isArray(value.recent) ? value.recent : []).filter(isSession))
+      .sort(newestFirst)
+      .slice(0, HISTORY_LIMIT);
+    const rawBest = (Array.isArray(value.best) ? value.best : []).filter(isSession);
+    const best = collectBests(uniqueSessions([...rawBest, ...recent]));
     return { version: 1, recent, best };
   } catch {
     return empty;
@@ -179,5 +209,30 @@ export function clearSessions(): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+export function loadSettings(): Settings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { ...DEFAULT_SETTINGS };
+    const value = parsed as Partial<Settings>;
+    return {
+      duration: isDuration(value.duration) ? value.duration : DEFAULT_SETTINGS.duration,
+      size: isTargetSize(value.size) ? value.size : DEFAULT_SETTINGS.size,
+      speed: isSpeed(value.speed) ? value.speed : DEFAULT_SETTINGS.speed,
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(settings: Settings): void {
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage errors when localStorage is unavailable or full.
   }
 }
