@@ -1,0 +1,14 @@
+{
+  "projects": {
+    "default": "type-bro-typing"
+  },
+  "targets": {
+    "type-bro-typing": {
+      "hosting": {
+        "warmup": [
+          "warm-up-ajinkya"
+        ]
+      }
+    }
+  }
+}
