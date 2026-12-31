@@ -6,6 +6,13 @@ type Callbacks = {
 };
 type ReactionState = Snapshot['reactionState'];
 
+const REACTION_ICONS: Record<ReactionState, string> = {
+  waiting: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>',
+  ready: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" fill="currentColor" stroke="none"/></svg>',
+  early: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+  result: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+};
+
 function createSessionId(): string {
   if (typeof crypto !== 'undefined') {
     if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -105,7 +112,7 @@ export class PracticeEngine {
     this.signal.className = 'reaction-signal';
     this.signal.setAttribute('role', 'status');
     this.signal.setAttribute('aria-live', 'polite');
-    Object.assign(this.signal.style, { position: 'absolute', inset: '0', display: 'none', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', textAlign: 'center' });
+    Object.assign(this.signal.style, { position: 'absolute', inset: '0', display: 'none', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', textAlign: 'center', transition: 'none' });
     this.symbol = document.createElement('span');
     this.symbol.className = 'reaction-symbol';
     this.symbol.setAttribute('aria-hidden', 'true');
@@ -403,24 +410,24 @@ export class PracticeEngine {
     this.reactionState = state;
     this.signal.style.display = 'flex';
     this.signal.dataset.state = state;
+    this.signal.style.backgroundColor = '';
+    this.signal.style.color = '#ffffff';
+    this.signal.style.transition = 'none';
+    this.symbol.innerHTML = REACTION_ICONS[state];
     if (state === 'waiting') {
-      this.signal.style.backgroundColor = '#15803d';
-      this.symbol.textContent = '⌛';
+      this.signal.style.background = 'radial-gradient(ellipse 68% 62% at 50% 34%, #16a34a 0%, #15803d 56%, #116932 100%)';
       this.heading.textContent = 'Wait for red.';
       this.hint.textContent = 'Click only when the arena turns red.';
     } else if (state === 'ready') {
-      this.signal.style.backgroundColor = '#b91c1c';
-      this.symbol.textContent = '!';
+      this.signal.style.background = 'radial-gradient(circle at 50% 42%, #dc2626 0%, #b91c1c 75%)';
       this.heading.textContent = 'Click now!';
       this.hint.textContent = 'Click anywhere in the arena.';
     } else if (state === 'early') {
-      this.signal.style.backgroundColor = '#92400e';
-      this.symbol.textContent = '↻';
+      this.signal.style.background = 'radial-gradient(circle at 50% 42%, #b45309 0%, #92400e 80%)';
       this.heading.textContent = 'Early click';
       this.hint.textContent = 'No reaction time recorded. Click to retry.';
     } else {
-      this.signal.style.backgroundColor = '#18202c';
-      this.symbol.textContent = '✓';
+      this.signal.style.background = '#121820';
       this.heading.textContent = `${Math.round(ms)} ms`;
       this.hint.textContent = this.timed ? 'Click to continue. The session clock is still running.' : `${this.hits} of 5 valid attempts. Click to continue.`;
     }

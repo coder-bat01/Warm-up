@@ -143,3 +143,12 @@ export function saveTileRun(result: TileRun): boolean {
     return false;
   }
 }
+
+export function clearTileRuns(): boolean {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
