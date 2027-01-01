@@ -21,6 +21,7 @@ export interface TileSnapshot {
   remainingMs: number;
   taps: number;
   patterns: number;
+  patternStage?: 'memorize' | 'recall';
 }
 
 const TILE_MODE_BY_ID: Record<TileMode, { name: string; short: string; rule: string; description: string; instruction: string }> = {
@@ -40,10 +41,10 @@ const TILE_MODE_BY_ID: Record<TileMode, { name: string; short: string; rule: str
   },
   pattern: {
     name: 'Pattern',
-    short: 'Clear 10 boards',
-    rule: '10 patterns · fastest complete run wins',
-    description: 'Clear four black tiles in any order. Finish 10 patterns as fast as you can. Touching white ends the round.',
-    instruction: 'Clear all four black tiles in each pattern, in any order. Cleared tiles are marked with a check and cannot score twice. Finish 10 patterns (40 tiles) as quickly as possible. One white-tile tap ends the round; only complete runs set a best time.',
+    short: 'Memorize 10 boards',
+    rule: '10 patterns · memorize, then tap from memory',
+    description: 'Memorize four black tiles before the board turns white, then tap them from memory. Finish 10 patterns.',
+    instruction: 'Each pattern briefly reveals four black tiles, then turns all tiles white. Tap all four remembered tiles in any order. Cleared tiles show a check and cannot score twice. Finish 10 patterns (40 tiles) as quickly as possible. One wrong tile ends the round; only complete runs set a best time.',
   },
 };
 

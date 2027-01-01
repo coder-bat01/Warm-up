@@ -9,6 +9,7 @@ type CellState = 'white' | 'black' | 'cleared' | 'wrong';
 
 const CELL_COUNT = 16;
 const ALL_CELLS = 0xffff;
+const PATTERN_MEMORIZE_MS = 1200;
 
 function formatUuidV4(bytes: Uint8Array): string {
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -53,6 +54,8 @@ export class TileGame {
   private patterns = 0;
   private blackMask = 0;
   private clearedMask = 0;
+  private patternStage: 'memorize' | 'recall' = 'memorize';
+  private memorizeLeft = 0;
 
   constructor(container: HTMLElement, mode: TileMode, callbacks: Callbacks) {
     this.mode = mode;
@@ -166,6 +169,17 @@ export class TileGame {
       started = true;
       this.updateDisabled();
     }
+    if (this.mode === 'pattern' && this.patternStage === 'memorize') {
+      if (dt < this.memorizeLeft) {
+        this.memorizeLeft -= dt;
+        if (started) this.emit(true);
+        return;
+      }
+      dt -= this.memorizeLeft;
+      this.memorizeLeft = 0;
+      this.hidePatternBoard();
+      started = true;
+    }
     this.elapsed = Math.min(this.deadline, this.elapsed + dt);
     if (this.elapsed >= this.deadline) {
       this.complete('timeout');
@@ -179,6 +193,7 @@ export class TileGame {
       ? event.button === 0 || event.button === -1
       : event.isPrimary && event.button === 0;
     if (!isAllowedPointer || this.destroyed || this.phase !== 'running') return;
+    if (this.mode === 'pattern' && this.patternStage !== 'recall') return;
     const index = this.cellIndex(event.target);
     if (index === null) return;
     event.preventDefault();
@@ -193,6 +208,7 @@ export class TileGame {
   private readonly onClick = (event: MouseEvent): void => {
     // Pointer activation is handled on press; native keyboard clicks have detail 0.
     if (event.detail !== 0 || this.destroyed || this.phase !== 'running') return;
+    if (this.mode === 'pattern' && this.patternStage !== 'recall') return;
     const index = this.cellIndex(event.target);
     if (index !== null) this.activate(index);
   };
@@ -263,10 +279,10 @@ export class TileGame {
     return Number.isInteger(index) && index >= 0 && index < CELL_COUNT ? index : null;
   }
 
-  private findNextBlackCell(startIndex: number): number | null {
+  private findNextEnabledCell(startIndex: number): number | null {
     for (let offset = 0; offset < CELL_COUNT; offset++) {
       const candidate = (startIndex + offset) % CELL_COUNT;
-      if ((this.blackMask & (1 << candidate)) !== 0) return candidate;
+      if ((this.clearedMask & (1 << candidate)) === 0) return candidate;
     }
     return null;
   }
@@ -275,10 +291,16 @@ export class TileGame {
     // In particular, a 40th Endurance tap at the deadline cannot buy more time.
     this.advance(performance.now());
     if (this.destroyed || this.phase !== 'running') return;
+    if (this.mode === 'pattern' && this.patternStage !== 'recall') return;
     const bit = 1 << index;
     if ((this.clearedMask & bit) !== 0) return;
     if ((this.blackMask & bit) === 0) {
       this.paintCell(index, 'wrong');
+      if (this.mode === 'pattern') {
+        for (let i = 0; i < CELL_COUNT; i++) {
+          if ((this.blackMask & (1 << i)) !== 0) this.paintCell(i, 'black');
+        }
+      }
       this.complete('white');
       return;
     }
@@ -289,9 +311,9 @@ export class TileGame {
       this.clearedMask |= bit;
       const wasCellFocused = document.activeElement === this.cells[index];
       if (wasCellFocused) {
-        const nextBlack = this.findNextBlackCell(index + 1);
-        if (nextBlack !== null) {
-          this.cells[nextBlack].focus({ preventScroll: true });
+        const nextCell = this.findNextEnabledCell(index + 1);
+        if (nextCell !== null) {
+          this.cells[nextCell].focus({ preventScroll: true });
         } else {
           this.board.focus({ preventScroll: true });
         }
@@ -305,8 +327,7 @@ export class TileGame {
         }
         this.newBoard();
         if (wasCellFocused) {
-          const firstBlack = this.findNextBlackCell(0);
-          if (firstBlack !== null) this.cells[firstBlack].focus({ preventScroll: true });
+          this.board.focus({ preventScroll: true });
         }
       }
     } else {
@@ -328,9 +349,26 @@ export class TileGame {
       const index = this.randomCell(ALL_CELLS & ~this.blackMask, CELL_COUNT - count);
       this.blackMask |= 1 << index;
     }
+    if (this.mode === 'pattern') {
+      this.patternStage = 'memorize';
+      this.memorizeLeft = PATTERN_MEMORIZE_MS;
+      this.board.dataset.patternStage = 'memorize';
+    }
     for (let index = 0; index < CELL_COUNT; index++) {
       this.paintCell(index, (this.blackMask & (1 << index)) !== 0 ? 'black' : 'white');
     }
+    this.updateDisabled();
+  }
+
+  private hidePatternBoard(): void {
+    this.patternStage = 'recall';
+    this.board.dataset.patternStage = 'recall';
+    for (let index = 0; index < CELL_COUNT; index++) {
+      if ((this.clearedMask & (1 << index)) === 0) {
+        this.paintCell(index, 'white', true);
+      }
+    }
+    this.updateDisabled();
   }
 
   private randomCell(mask: number, count: number): number {
@@ -343,18 +381,22 @@ export class TileGame {
     throw new Error('Tile selection mask does not match its cell count.');
   }
 
-  private paintCell(index: number, state: CellState): void {
+  private paintCell(index: number, state: CellState, hiddenAnswer = false): void {
     const cell = this.cells[index];
     cell.dataset.state = state;
     cell.textContent = state === 'cleared' ? '✓' : '';
-    const color = state === 'cleared' ? 'Cleared black' : state === 'wrong' ? 'Wrong white' : state === 'black' ? 'Black' : 'White';
+    const color = hiddenAnswer
+      ? 'Hidden'
+      : state === 'cleared' ? 'Cleared black' : state === 'wrong' ? 'Wrong white' : state === 'black' ? 'Black' : 'White';
     cell.setAttribute('aria-label', `${color} tile, row ${Math.floor(index / 4) + 1}, column ${index % 4 + 1}`);
-    cell.disabled = this.destroyed || this.phase !== 'running' || state === 'cleared';
+    const locked = this.mode === 'pattern' && this.patternStage === 'memorize';
+    cell.disabled = this.destroyed || this.phase !== 'running' || state === 'cleared' || locked;
   }
 
   private updateDisabled(): void {
+    const locked = this.mode === 'pattern' && this.patternStage === 'memorize';
     for (let index = 0; index < CELL_COUNT; index++) {
-      this.cells[index].disabled = this.destroyed || this.phase !== 'running' || (this.clearedMask & (1 << index)) !== 0;
+      this.cells[index].disabled = this.destroyed || this.phase !== 'running' || (this.clearedMask & (1 << index)) !== 0 || locked;
     }
   }
 
@@ -387,6 +429,7 @@ export class TileGame {
       remainingMs: this.mode === 'pattern' ? 0 : Math.max(0, this.deadline - this.elapsed),
       taps: this.taps,
       patterns: this.patterns,
+      ...(this.mode === 'pattern' ? { patternStage: this.patternStage } : {}),
     });
   }
 

@@ -221,13 +221,29 @@ export default function TilePractice({
     if (snapshot.phase === 'paused') {
       resumeBtnRef.current?.focus();
     } else if (snapshot.phase === 'running') {
-      const firstBlack =
-        boardRef.current?.querySelector<HTMLButtonElement>('[data-state="black"]:not(:disabled)') ??
-        boardRef.current?.querySelector<HTMLButtonElement>('[data-state="black"]');
-      if (firstBlack) firstBlack.focus();
-      else boardRef.current?.focus();
+      if (mode === 'pattern') {
+        boardRef.current?.focus();
+      } else {
+        const firstBlack =
+          boardRef.current?.querySelector<HTMLButtonElement>('[data-state="black"]:not(:disabled)') ??
+          boardRef.current?.querySelector<HTMLButtonElement>('[data-state="black"]');
+        if (firstBlack) firstBlack.focus();
+        else boardRef.current?.focus();
+      }
     }
-  }, [running, snapshot.phase, confirmExit]);
+  }, [running, snapshot.phase, confirmExit, mode]);
+
+  useEffect(() => {
+    if (!running || mode !== 'pattern' || snapshot.phase !== 'running') return;
+    if (snapshot.patternStage === 'recall') {
+      const boardHost = boardRef.current;
+      const activeEl = document.activeElement;
+      if (boardHost && (activeEl === boardHost || activeEl === document.body || boardHost.contains(activeEl))) {
+        const firstEnabled = boardHost.querySelector<HTMLButtonElement>('.tile-cell:not(:disabled)');
+        firstEnabled?.focus();
+      }
+    }
+  }, [running, mode, snapshot.phase, snapshot.patternStage]);
 
   useEffect(() => {
     const dialog = leaveDialogRef.current;
@@ -253,7 +269,11 @@ export default function TilePractice({
       ? `Starting in ${snapshot.countdown}`
       : isPaused
         ? 'Session paused'
-        : 'Go — black tiles only';
+        : mode === 'pattern'
+          ? snapshot.patternStage === 'memorize'
+            ? 'Memorize the 4 black tiles'
+            : 'Board hidden — tap the 4 black tiles from memory'
+          : 'Go — black tiles only';
 
   return (
     <>
@@ -294,7 +314,11 @@ export default function TilePractice({
                 ? 'Paused'
                 : snapshot.phase === 'countdown'
                   ? 'Getting ready'
-                  : 'In practice'}
+                  : mode === 'pattern'
+                    ? snapshot.patternStage === 'memorize'
+                      ? 'Memorize'
+                      : 'Recall'
+                    : 'In practice'}
             </span>
           )}
 
@@ -379,7 +403,7 @@ export default function TilePractice({
               <div className="arena-overlay tile-countdown">
                 <span className="eyebrow">Starting in</span>
                 <strong className="countdown-number">{snapshot.countdown}</strong>
-                <p>Black tiles only.</p>
+                <p>{mode === 'pattern' ? 'Memorize the 4 black tiles before they hide.' : 'Black tiles only.'}</p>
               </div>
             )}
             {running && isPaused && (
@@ -438,7 +462,9 @@ export default function TilePractice({
                   {mode === 'endurance'
                     ? `${40 - (snapshot.taps % 40)} more taps earns +10 seconds.`
                     : mode === 'pattern'
-                      ? `${snapshot.taps} / ${PATTERN_COUNT * 4} tiles cleared.`
+                      ? snapshot.patternStage === 'memorize'
+                        ? `Memorize the 4 black tiles… (${snapshot.taps} / ${PATTERN_COUNT * 4} cleared)`
+                        : `Board hidden — tap the 4 black tiles from memory. (${snapshot.taps} / ${PATTERN_COUNT * 4})`
                       : 'Black tiles only. One white tile ends the round.'}
                 </p>
                 <span className="tile-input-note">

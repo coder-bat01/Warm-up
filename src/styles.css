@@ -1144,6 +1144,9 @@ summary::-webkit-details-marker { display: none; }
 .tile-cell[data-state="black"] { background: #090b0e; }
 .tile-cell[data-state="cleared"] { background: var(--green-crown); color: #f8fafc; font-size: clamp(20px, 3vw, 30px); font-weight: 700; }
 .tile-cell[data-state="wrong"] { background: var(--red-ready); }
+.tile-board[data-phase="running"][data-pattern-stage="memorize"] {
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.45);
+}
 .tile-board[data-phase="paused"] .tile-cell { background: #181d25; color: transparent; }
 .tile-cell:disabled { opacity: 1; cursor: default; }
 .tile-cell:focus-visible { outline: none; box-shadow: inset 0 0 0 3px #0b0f14, inset 0 0 0 5px var(--orange); z-index: 1; }
